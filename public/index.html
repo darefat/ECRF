@@ -1,0 +1,268 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>eCFR Analytics (React)</title>
+  <style>
+    body{font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; max-width:1200px;margin:20px auto;padding:0 16px}
+    header{display:flex;align-items:center;justify-content:space-between}
+    .grid{display:grid;grid-template-columns:1fr 420px;gap:20px;align-items:start}
+    .card{background:#fff;border:1px solid #e6e6e6;border-radius:8px;padding:12px}
+    input,button,select{font-size:14px;padding:8px;margin:6px 0}
+    button{cursor:pointer}
+    .small{font-size:13px;color:#666}
+    .agency-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed #eee}
+    pre{background:#f7f8fa;padding:10px;border-radius:6px;max-height:320px;overflow:auto}
+    canvas{max-width:100%}
+    .topics{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .topic{background:#eef;padding:6px 8px;border-radius:6px;font-size:13px}
+  </style>
+  <!-- React, ReactDOM, Babel for in-browser JSX transpilation -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/babel-standalone@6.26.0/babel.min.js"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+</head>
+<body>
+  <header>
+    <h1>eCFR Analytics</h1>
+    <div class="small">React + Chart.js UI</div>
+  </header>
+
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function FetchForm({ onDone }){
+      const [agency, setAgency] = useState('');
+      const [title, setTitle] = useState('');
+      const [url, setUrl] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [result, setResult] = useState(null);
+
+      async function submit(){
+        if(!agency || !url) return alert('agency and url required');
+        setLoading(true); setResult(null);
+        try{
+          const res = await fetch('/api/fetch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({agency,title,url})});
+          const j = await res.json();
+          setResult(j);
+          onDone && onDone();
+        }catch(e){
+          setResult({ error: e.message });
+        }finally{ setLoading(false); }
+      }
+
+      return (
+        <div className="card">
+          <h3>Fetch</h3>
+          <div>
+            <input placeholder="Agency (e.g. EPA)" value={agency} onChange={e=>setAgency(e.target.value)} style={{width:'200px'}} />
+          </div>
+          <div>
+            <input placeholder="Title (optional)" value={title} onChange={e=>setTitle(e.target.value)} style={{width:'320px'}} />
+          </div>
+          <div>
+            <input placeholder="https://www.ecfr.gov/current/title-40" value={url} onChange={e=>setUrl(e.target.value)} style={{width:'420px'}} />
+          </div>
+          <div>
+            <button onClick={submit} disabled={loading}>{loading? 'Fetching...' : 'Fetch & Store'}</button>
+          </div>
+          <div className="small" style={{marginTop:8}}>{result && <pre>{JSON.stringify(result, null, 2)}</pre>}</div>
+        </div>
+      );
+    }
+
+    function AgencyList({ onSelect }){
+      const [agencies, setAgencies] = useState([]);
+      const [loading, setLoading] = useState(true);
+
+      async function load(){
+        setLoading(true);
+        try{
+          const res = await fetch('/api/agencies');
+          const rows = await res.json();
+          setAgencies(rows);
+        }catch(e){
+          console.error(e);
+        }finally{ setLoading(false); }
+      }
+
+      useEffect(()=>{ load(); }, []);
+
+      // expose reload via window for simplicity
+      useEffect(()=>{ window._reloadAgencies = load; }, []);
+
+      return (
+        <div className="card">
+          <h3>Agencies (latest)</h3>
+          <div style={{maxHeight:380, overflow:'auto'}}>
+            {loading && <div className="small">Loading...</div>}
+            {!loading && agencies.length===0 && <div className="small">No data yet.</div>}
+            {agencies.map(r=> (
+              <div key={r.agency} className="agency-row">
+                <div style={{flex:1}}>
+                  <strong>{r.agency}</strong><div className="small">{r.title || ''}</div>
+                  <div className="small">{new Date(r.fetched_at).toLocaleString()}</div>
+                </div>
+                <div style={{textAlign:'right',minWidth:200}}>
+                  <div className="small">Words: {r.word_count}</div>
+                  <div className="small">Unique: {r.unique_word_count}</div>
+                  <div className="small">LexDiv: {Number(r.lexical_diversity).toFixed(3)}</div>
+                  <div className="small">Jaccard: {r.jaccard_change===null? 'n/a' : Number(r.jaccard_change).toFixed(3)}</div>
+                  <div className="small">Readability: {r.readability_score? Number(r.readability_score).toFixed(1) : 'n/a'}</div>
+                  <div className="small">N-gram drift: {r.ngram_drift===null? 'n/a' : Number(r.ngram_drift).toFixed(3)}</div>
+                  <div className="small">Topics: {r.topics && r.topics.length? r.topics.join(', ') : 'n/a'}</div>
+                  <div style={{marginTop:6}}>
+                    <button onClick={()=>onSelect(r.agency)}>Timeline</button>
+                    <button onClick={async ()=>{ const s = await fetch(`/api/snapshot/${r.id}`); const j = await s.json(); onSelect(r.agency, j.id); }}>View</button>
+                    <button onClick={async ()=>{ const t = await fetch(`/api/agency/${encodeURIComponent(r.agency)}/topics`); const j = await t.json(); alert('Topics: '+(j.topics? JSON.parse(j.topics).join(', '): 'n/a'))}}>Topics</button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div style={{marginTop:8}}>
+            <button onClick={load}>Refresh</button>
+          </div>
+        </div>
+      );
+    }
+
+    function TimelineChart({ agency }){
+      const [timeline, setTimeline] = useState([]);
+      const [loading, setLoading] = useState(false);
+      const canvasRef = useRef(null);
+      const chartRef = useRef(null);
+
+      useEffect(()=>{
+        async function load(){
+          setLoading(true);
+          try{
+            const res = await fetch(`/api/agency/${encodeURIComponent(agency)}/timeline`);
+            const rows = await res.json();
+            setTimeline(rows.map(r=>({ ...r, fetched_at: new Date(r.fetched_at) })));
+          }catch(e){
+            console.error(e);
+          }finally{ setLoading(false); }
+        }
+        if (agency) load();
+      }, [agency]);
+
+      useEffect(()=>{
+        if (!canvasRef.current || timeline.length===0) return;
+        const ctx = canvasRef.current.getContext('2d');
+
+        const labels = timeline.map(t => new Date(t.fetched_at).toLocaleString());
+        const wordData = timeline.map(t => t.word_count);
+        const uniqueData = timeline.map(t => t.unique_word_count);
+        const lexDivData = timeline.map(t => Number(t.lexical_diversity));
+        const jaccardData = timeline.map(t => t.jaccard_change===null? null : Number(t.jaccard_change));
+        const readData = timeline.map(t => t.readability_score===null? null: Number(t.readability_score));
+        const ngramData = timeline.map(t => t.ngram_drift===null? null: Number(t.ngram_drift));
+
+        if (chartRef.current) chartRef.current.destroy();
+
+        chartRef.current = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Word count', data: wordData, borderColor: '#1f77b4', backgroundColor:'rgba(31,119,180,0.08)', tension:0.2, yAxisID: 'y' },
+              { label: 'Unique words', data: uniqueData, borderColor: '#ff7f0e', backgroundColor:'rgba(255,127,14,0.08)', tension:0.2, yAxisID: 'y' },
+              { label: 'Lexical diversity', data: lexDivData, borderColor: '#2ca02c', backgroundColor:'rgba(44,160,44,0.08)', tension:0.2, yAxisID: 'yRight' },
+              { label: 'Jaccard similarity', data: jaccardData, borderColor: '#d62728', backgroundColor:'rgba(214,39,40,0.08)', tension:0.2, yAxisID: 'yRight' },
+              { label: 'Readability (Flesch)', data: readData, borderColor: '#9467bd', backgroundColor:'rgba(148,103,189,0.08)', tension:0.2, yAxisID: 'yRight' },
+              { label: 'N-gram drift', data: ngramData, borderColor: '#8c564b', backgroundColor:'rgba(140,86,75,0.06)', tension:0.2, yAxisID: 'yRight' }
+            ]
+          },
+          options: {
+            interaction: { mode: 'index', intersect: false },
+            stacked: false,
+            plugins: { legend: { position: 'top' } },
+            scales: {
+              y: { type:'linear', display:true, position:'left', title: { display:true, text:'Counts' } },
+              yRight: { type:'linear', display:true, position:'right', title: { display:true, text:'Ratios / Scores' }, grid: { drawOnChartArea:false } }
+            }
+          }
+        });
+
+        return ()=>{ if (chartRef.current) chartRef.current.destroy(); };
+
+      }, [timeline]);
+
+      if (!agency) return <div className="card"><h3>Timeline</h3><div className="small">Select an agency to view timeline.</div></div>;
+      return (
+        <div className="card">
+          <h3>Timeline: {agency}</h3>
+          {loading && <div className="small">Loading...</div>}
+          {!loading && timeline.length===0 && <div className="small">No snapshots for this agency yet.</div>}
+          <div>
+            <canvas ref={canvasRef} height={240}></canvas>
+          </div>
+          <div className="small" style={{marginTop:8}}>Note: Lexical diversity, Jaccard similarity and N-gram drift are ratios (0..1). Readability is Flesch score (higher = easier).</div>
+        </div>
+      );
+    }
+
+    function SnapshotViewer({ snapshotId }){
+      const [snapshot, setSnapshot] = useState(null);
+      useEffect(()=>{
+        if (!snapshotId) return setSnapshot(null);
+        (async ()=>{
+          const res = await fetch(`/api/snapshot/${snapshotId}`);
+          const j = await res.json();
+          setSnapshot(j);
+        })();
+      }, [snapshotId]);
+
+      if (!snapshotId) return <div className="card"><h3>Snapshot viewer</h3><div className="small">Select a snapshot to view its content.</div></div>;
+      if (!snapshot) return <div className="card"><h3>Snapshot viewer</h3><div className="small">Loading...</div></div>;
+
+      return (
+        <div className="card">
+          <h3>{snapshot.agency} snapshot</h3>
+          <div className="small">{new Date(snapshot.fetched_at).toLocaleString()} • {snapshot.title || ''}</div>
+          <pre>{snapshot.content.slice(0, 20000)}</pre>
+        </div>
+      );
+    }
+
+    function App(){
+      const [selectedAgency, setSelectedAgency] = useState(null);
+      const [selectedSnapshot, setSelectedSnapshot] = useState(null);
+
+      function onSelect(agency, snapshotId){
+        if (snapshotId) setSelectedSnapshot(snapshotId);
+        setSelectedAgency(agency);
+      }
+
+      return (
+        <div>
+          <div className="grid">
+            <div>
+              <FetchForm onDone={() => window._reloadAgencies && window._reloadAgencies()} />
+
+              <div style={{height:20}}></div>
+
+              <AgencyList onSelect={(agency, snapshotId) => onSelect(agency, snapshotId)} />
+            </div>
+
+            <div>
+              <TimelineChart agency={selectedAgency} />
+              <div style={{height:12}}></div>
+              <SnapshotViewer snapshotId={selectedSnapshot} />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+
+</body>
+</html>
